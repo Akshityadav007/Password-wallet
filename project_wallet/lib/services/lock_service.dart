@@ -4,6 +4,7 @@ import 'package:get_it/get_it.dart';
 import 'package:password_wallet/services/auth_service.dart';
 import 'package:password_wallet/services/biometric_service.dart';
 import 'package:password_wallet/services/session_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 // 🔹 Global navigation key for logout navigation
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
@@ -23,13 +24,22 @@ class LockService {
   Duration get lockTimeout => _lockTimeout;
   bool get lockOnBackground => _lockOnBackground;
 
+  Future<void> loadPreferences() async {
+    final prefs = await SharedPreferences.getInstance();
+    _lockTimeout = Duration(seconds: prefs.getInt('auto_lock_seconds') ?? 300);
+    _lockOnBackground = prefs.getBool('lock_on_background') ?? true;
+  }
+
   Future<void> updatePreferences({
     Duration? timeout,
     bool? lockOnBackground,
   }) async {
     if (timeout != null) _lockTimeout = timeout;
     if (lockOnBackground != null) _lockOnBackground = lockOnBackground;
-    // resetAutoLockTimer();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt('auto_lock_seconds', _lockTimeout.inSeconds);
+    await prefs.setBool('lock_on_background', _lockOnBackground);
+    resetAutoLockTimer();
   }
 
   // ---------------------------------------------------------------------------
@@ -64,7 +74,10 @@ class LockService {
 
       await _authService.enableBiometricUnlock(key);
     } else {
-      await _authService.secureStorage.write(key: 'biometric_enabled', value: 'false');
+      await _authService.secureStorage.write(
+        key: 'biometric_enabled',
+        value: 'false',
+      );
       await _authService.secureStorage.delete(key: 'bio_token');
       await _authService.secureStorage.delete(key: 'bio_salt');
     }
@@ -77,48 +90,65 @@ class LockService {
     await _authService.clearSession();
   }
 
-  bool _biometricInProgress = false;
-
-Future<bool> tryBiometricUnlock(BuildContext context) async {
-  if (_biometricInProgress) {
-    return false;
+  Future<void> lockForBackground() async {
+    _lockTimer?.cancel();
+    if (_backgroundLockSuspensions > 0) return;
+    if (_session.hasActiveSession) {
+      await logout();
+    }
   }
 
-  _biometricInProgress = true;
-  try {
-    final enabled = await _authService.isBiometricEnabled();
-    final supported = await _biometricService.canUseBiometrics();
+  bool _biometricInProgress = false;
+  int _backgroundLockSuspensions = 0;
 
-    if (!enabled || !supported) {
-      _biometricInProgress = false;
+  VoidCallback suspendBackgroundLock() {
+    _backgroundLockSuspensions++;
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      _backgroundLockSuspensions--;
+    };
+  }
+
+  Future<bool> tryBiometricUnlock(BuildContext context) async {
+    if (_biometricInProgress) {
       return false;
     }
 
-    final success = await _biometricService.authenticateWithBiometrics(
-      reason: 'Authenticate to unlock your vault',
-    );
+    _biometricInProgress = true;
+    try {
+      final enabled = await _authService.isBiometricEnabled();
+      final supported = await _biometricService.canUseBiometrics();
 
-    if (success) {
-      final key = await _authService.unlockWithBiometrics();
-      if (key != null) {
-        _session.setMasterKey(key);
-        debugPrint('Biometric unlock successful, setting master key in session.');
-        return true;
+      if (!enabled || !supported) {
+        _biometricInProgress = false;
+        return false;
       }
+
+      final success = await _biometricService.authenticateWithBiometrics(
+        reason: 'Authenticate to unlock your vault',
+      );
+
+      if (success) {
+        final key = await _authService.unlockWithBiometrics();
+        if (key != null) {
+          _session.setMasterKey(key);
+          return true;
+        }
+      }
+
+      return false;
+    } finally {
+      _biometricInProgress = false;
     }
-
-    return false;
-  } finally {
-    _biometricInProgress = false;
   }
-}
-
-
 
   // ---------------------------------------------------------------------------
   // 🔹 Logout (used by auto-lock timer or manually)
   // ---------------------------------------------------------------------------
   Future<void> logout({bool showMessage = false}) async {
+    _lockTimer?.cancel();
     await _authService.clearSession();
     disableAutoPrompt();
 
@@ -150,23 +180,23 @@ Future<bool> tryBiometricUnlock(BuildContext context) async {
   // ---------------------------------------------------------------------------
   Timer? _lockTimer;
 
- // lock_service.dart
+  // lock_service.dart
 
-void resetAutoLockTimer() {
-  _lockTimer?.cancel();
+  void resetAutoLockTimer() {
+    _lockTimer?.cancel();
 
-  if (_lockTimeout == Duration.zero) {
-    return;
+    if (!_session.hasActiveSession) return;
+
+    if (_lockTimeout == Duration.zero) {
+      return;
+    }
+
+    _lockTimer = Timer(_lockTimeout, () async {
+      await logout(showMessage: true);
+    });
   }
-
-  _lockTimer = Timer(_lockTimeout, () async {
-    await logout(showMessage: true);
-  });
-}
-
 
   void cancelAutoLockTimer() {
     _lockTimer?.cancel();
   }
-
 }

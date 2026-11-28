@@ -12,7 +12,6 @@ import 'package:password_wallet/services/auth_service.dart';
 import 'package:password_wallet/services/session_service.dart';
 import 'package:sodium_libs/sodium_libs_sumo.dart';
 
-
 enum BackupShareStatus { success, cancelled, unavailable, error }
 
 class BackupServiceImpl implements BackupService {
@@ -79,21 +78,25 @@ class BackupServiceImpl implements BackupService {
   // EXPORT ENCRYPTED BACKUP
   // ---------------------------------------------------
   @override
-  Future<String> exportEncryptedBackup({
-    String? masterPassword,
-    Uint8List? masterKey,
-  }) async {
-    if (masterKey == null && (masterPassword == null || masterPassword.isEmpty)) {
-      throw ArgumentError('Either masterKey or masterPassword must be provided');
-    }
+  Future<String> exportEncryptedBackup({required String masterPassword}) async {
+    if (masterPassword.isEmpty)
+      throw ArgumentError('A backup password is required');
 
     final authService = GetIt.I.get<AuthService>();
-    final deviceSaltB64 = await authService.secureStorage.read(key: AuthService.keySalt);
+    final deviceSaltB64 = await authService.secureStorage.read(
+      key: AuthService.keySalt,
+    );
+    if (deviceSaltB64 == null) {
+      throw StateError('Vault encryption metadata is unavailable.');
+    }
+    if (await authService.verifyMasterPassword(masterPassword) == null) {
+      throw ArgumentError('Master password is incorrect.');
+    }
 
     final sodium = (_cryptoService as dynamic).sodium as SodiumSumo;
     final salt = _cryptoService.generateSalt();
     final key = await _cryptoService.deriveKeyFromPassword(
-      masterPassword!,
+      masterPassword,
       outLen: 32,
       salt: salt,
     );
@@ -124,8 +127,7 @@ class BackupServiceImpl implements BackupService {
 
     final savePath = await FilePicker.platform.saveFile(
       dialogTitle: 'Save encrypted backup file',
-      fileName:
-          'pwbackup_${DateTime.now().millisecondsSinceEpoch}.pwbackup',
+      fileName: 'pwbackup_${DateTime.now().millisecondsSinceEpoch}.pwbackup',
       type: FileType.custom,
       allowedExtensions: ['pwbackup'],
       bytes: backupBytes,
@@ -135,102 +137,137 @@ class BackupServiceImpl implements BackupService {
     return savePath;
   }
 
-// Import logic
-@override
-Future<int> importEncryptedBackup({required String filePath, required String oldMasterPassword, required String newMasterPassword}) async {
-  
-
-  final file = File(filePath);
-  if (!await file.exists()) throw Exception('Backup file not found');
-  final payload = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
-
-  // Decrypt the outer backup layer using the backup salt
-  final backupSalt = base64Decode(payload['salt']);
-  final nonce = base64Decode(payload['nonce']);
-  final ciphertext = base64Decode(payload['ciphertext']);
-
-  final backupKey = await _cryptoService.deriveKeyFromPassword(
-    oldMasterPassword,
-    outLen: 32,
-    salt: backupSalt,
-  );
-
-  final decryptedBytes = await _cryptoService.decrypt(ciphertext, nonce, backupKey);
-  final entriesJson = utf8.decode(decryptedBytes);
-  final List<dynamic> entriesList = jsonDecode(entriesJson);
-
-  await _passwordRepo.restoreFromJson(entriesList);
-
-  // Derive key used for inner (per-entry) encryption on the old device
-  final deviceSaltB64FromBackup = payload['device_salt'];
-  if (deviceSaltB64FromBackup == null) {
-    throw Exception('Old device salt missing in backup.');
-  }
-  final oldDeviceSalt = base64Decode(deviceSaltB64FromBackup);
-
-  final oldDeviceKey = await _cryptoService.deriveKeyFromPassword(
-    oldMasterPassword,
-    outLen: 32,
-    salt: oldDeviceSalt,
-  );
-
-  // Derive the new key for this device (new password + current device salt)
-  final authService = GetIt.I<AuthService>();
-  final sessionService = GetIt.I<SessionService>();
-  final newDeviceSaltB64 = await authService.secureStorage.read(key: AuthService.keySalt);
-  if (newDeviceSaltB64 == null) throw Exception('New device salt missing!');
-
-  final newDeviceKey = sessionService.masterKey;
-  if (newDeviceKey == null) {
-    throw Exception('Session master key missing — user must be logged in.');
-  }
-
-  // Re-encrypt entries with new device key
-  final entries = await _passwordRepo.getAll();
-
-  // Serialize entries before sending to isolate
-  final entryMaps = entries.map((e) => e.toMap()).toList();
-
-  await Future.delayed(Duration(milliseconds: 100));
-
-  final updated = await Future(() async {
-  final cryptoService = _cryptoService; // reuse existing instance, same sodium
-  final List<Map<String, dynamic>> updated = [];
-
-  for (final e in entryMaps) {
-    final entry = PasswordEntry.fromMap(e);
-    if (entry.isFolder) {
-      updated.add(entry.toMap());
-      continue;
+  // Import logic
+  @override
+  Future<int> importEncryptedBackup({
+    required String filePath,
+    required String oldMasterPassword,
+  }) async {
+    final file = File(filePath);
+    if (!await file.exists()) throw Exception('Backup file not found');
+    final decodedPayload = jsonDecode(await file.readAsString());
+    if (decodedPayload is! Map<String, dynamic>) {
+      throw const FormatException('Invalid backup format.');
     }
-    try {
-      final plain = await cryptoService.decrypt(
+    final payload = decodedPayload;
+    if (payload['version'] != _formatVersion) {
+      throw const FormatException('Unsupported backup version.');
+    }
+    for (final key in ['salt', 'nonce', 'ciphertext', 'hmac', 'device_salt']) {
+      if (payload[key] is! String || (payload[key] as String).isEmpty) {
+        throw const FormatException('Backup is missing required data.');
+      }
+    }
+
+    // Decrypt the outer backup layer using the backup salt
+    final backupSalt = base64Decode(payload['salt']);
+    final nonce = base64Decode(payload['nonce']);
+    final ciphertext = base64Decode(payload['ciphertext']);
+
+    final backupKey = await _cryptoService.deriveKeyFromPassword(
+      oldMasterPassword,
+      outLen: 32,
+      salt: backupSalt,
+    );
+
+    final sodium = (_cryptoService as dynamic).sodium as SodiumSumo;
+    if (!_verifyHmacRaw(
+      backupKey,
+      backupSalt,
+      nonce,
+      ciphertext,
+      base64Decode(payload['hmac'] as String),
+      sodium,
+    )) {
+      throw const FormatException('Backup integrity check failed.');
+    }
+
+    final decryptedBytes = await _cryptoService.decrypt(
+      ciphertext,
+      nonce,
+      backupKey,
+    );
+    final entriesJson = utf8.decode(decryptedBytes);
+    final decodedEntries = jsonDecode(entriesJson);
+    if (decodedEntries is! List<dynamic>) {
+      throw const FormatException('Backup entries are invalid.');
+    }
+
+    // Derive key used for inner (per-entry) encryption on the old device
+    final deviceSaltB64FromBackup = payload['device_salt'];
+    if (deviceSaltB64FromBackup == null) {
+      throw Exception('Old device salt missing in backup.');
+    }
+    final oldDeviceSalt = base64Decode(deviceSaltB64FromBackup);
+
+    final oldDeviceKey = await _cryptoService.deriveKeyFromPassword(
+      oldMasterPassword,
+      outLen: 32,
+      salt: oldDeviceSalt,
+    );
+
+    // Derive the new key for this device (new password + current device salt)
+    final authService = GetIt.I<AuthService>();
+    final sessionService = GetIt.I<SessionService>();
+    final currentSalt = await authService.secureStorage.read(
+      key: AuthService.keySalt,
+    );
+    if (currentSalt == null)
+      throw Exception('Current device vault is not initialized.');
+
+    final newDeviceKey = sessionService.masterKey;
+    if (newDeviceKey == null) {
+      throw Exception('Session master key missing — user must be logged in.');
+    }
+
+    // Fully validate and re-encrypt in memory before touching the live vault.
+    final stagedEntries = <PasswordEntry>[];
+    final seenIds = <int>{};
+    for (final item in decodedEntries) {
+      if (item is! Map)
+        throw const FormatException('Backup contains an invalid entry.');
+      final entry = PasswordEntry.fromMap(Map<String, dynamic>.from(item));
+      if (entry.id == null || !seenIds.add(entry.id!)) {
+        throw const FormatException(
+          'Backup contains a missing or duplicate entry ID.',
+        );
+      }
+      if (entry.isFolder) {
+        stagedEntries.add(entry);
+        continue;
+      }
+      if (entry.ciphertext.isEmpty || entry.nonce.isEmpty) {
+        throw const FormatException(
+          'Backup contains an incomplete password entry.',
+        );
+      }
+      final plain = await _cryptoService.decrypt(
         base64Decode(entry.ciphertext),
         base64Decode(entry.nonce),
         oldDeviceKey,
       );
-      final reenc = await cryptoService.encrypt(plain, newDeviceKey);
-      updated.add(entry.copyWith(
-        ciphertext: base64Encode(reenc['ciphertext']!),
-        nonce: base64Encode(reenc['nonce']!),
-      ).toMap());
-    } catch (_) {}
+      final reencrypted = await _cryptoService.encrypt(plain, newDeviceKey);
+      stagedEntries.add(
+        entry.copyWith(
+          ciphertext: base64Encode(reencrypted['ciphertext']!),
+          nonce: base64Encode(reencrypted['nonce']!),
+        ),
+      );
+    }
+
+    final entriesById = {for (final entry in stagedEntries) entry.id!: entry};
+    for (final entry in stagedEntries) {
+      if (entry.parentId != null &&
+          entriesById[entry.parentId]?.isFolder != true) {
+        throw const FormatException(
+          'Backup contains an invalid folder reference.',
+        );
+      }
+    }
+
+    await _passwordRepo.replaceAll(stagedEntries);
+    return stagedEntries.where((entry) => !entry.isFolder).length;
   }
-  return updated;
-});
-
-
-  // Apply updates back in the main isolate (DB access must stay on main)
-  for (final e in updated) {
-    final entry = PasswordEntry.fromMap(Map<String, dynamic>.from(e));
-    await _passwordRepo.update(entry);
-  }
-
-  return updated.length;
-
-}
-
-
 
   // ---------------------------------------------------
   // VERIFY BACKUP
@@ -242,19 +279,24 @@ Future<int> importEncryptedBackup({required String filePath, required String old
     Uint8List? masterKey,
   }) async {
     try {
-      if (masterKey == null && (masterPassword == null || masterPassword.isEmpty)) {
-        throw ArgumentError('Either masterKey or masterPassword must be provided');
+      if (masterKey == null &&
+          (masterPassword == null || masterPassword.isEmpty)) {
+        throw ArgumentError(
+          'Either masterKey or masterPassword must be provided',
+        );
       }
 
       final file = File(filePath);
       if (!await file.exists()) return false;
 
-      final payload = jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      final payload =
+          jsonDecode(await file.readAsString()) as Map<String, dynamic>;
       final salt = base64Decode(payload['salt']);
       final nonce = base64Decode(payload['nonce']);
       final ciphertext = base64Decode(payload['ciphertext']);
 
-      final key = masterKey ??
+      final key =
+          masterKey ??
           await _cryptoService.deriveKeyFromPassword(
             masterPassword!,
             outLen: 32,
@@ -263,10 +305,11 @@ Future<int> importEncryptedBackup({required String filePath, required String old
 
       final sodium = (_cryptoService as dynamic).sodium as SodiumSumo;
 
-      if (payload.containsKey('hmac')) {
-        final storedHmac = base64Decode(payload['hmac']);
-        if (!_verifyHmacRaw(key, salt, nonce, ciphertext, storedHmac, sodium)) return false;
-      }
+      if (payload['version'] != _formatVersion || payload['hmac'] is! String)
+        return false;
+      final storedHmac = base64Decode(payload['hmac'] as String);
+      if (!_verifyHmacRaw(key, salt, nonce, ciphertext, storedHmac, sodium))
+        return false;
 
       await _cryptoService.decrypt(ciphertext, nonce, key);
       return true;

@@ -1,15 +1,11 @@
 import 'dart:typed_data';
 
 abstract class BackupService {
-  Future<String> exportEncryptedBackup({
-    String? masterPassword,
-    Uint8List? masterKey,
-  });
+  Future<String> exportEncryptedBackup({required String masterPassword});
 
   Future<int> importEncryptedBackup({
-  required String filePath,
-  required String oldMasterPassword,
-  required String newMasterPassword,
+    required String filePath,
+    required String oldMasterPassword,
   });
 
   Future<bool> verifyBackup({
@@ -17,5 +13,4 @@ abstract class BackupService {
     String? masterPassword,
     Uint8List? masterKey,
   });
-  
 }

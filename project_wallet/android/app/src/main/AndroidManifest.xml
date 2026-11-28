@@ -4,12 +4,8 @@
     <application
         android:enableOnBackInvokedCallback="true"
         android:label="Password Wallet"
-        android:usesCleartextTraffic="true"
-        android:requestLegacyExternalStorage="true"
         android:hardwareAccelerated="true"
-        android:allowBackup="true"
-        android:fullBackupContent="true"
-        android:exported="true"
+        android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity

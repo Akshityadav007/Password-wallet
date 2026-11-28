@@ -4,6 +4,7 @@ import 'package:password_wallet/presentation/utils/safe_snack.dart';
 import 'package:password_wallet/services/auth_service.dart';
 import 'package:password_wallet/services/biometric_service.dart';
 import 'package:password_wallet/services/session_service.dart';
+import 'package:password_wallet/services/lock_service.dart';
 import 'dart:typed_data';
 
 class MasterPasswordScreen extends StatefulWidget {
@@ -45,17 +46,15 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
 
       // Derive the key immediately after registration
       final masterKey = await _authService.verifyMasterPassword(password);
-      if (masterKey == null)
-     {   
-      if (!mounted) return;
-      safeSnack(context, 'Key verification failed after registration');
-      throw Exception('Key verification failed after registration');
-     }
-
-     debugPrint('🗝️🗝️ Master key set: $masterKey');
+      if (masterKey == null) {
+        if (!mounted) return;
+        safeSnack(context, 'Key verification failed after registration');
+        throw Exception('Key verification failed after registration');
+      }
 
       // Store key in active session
       _session.setMasterKey(masterKey);
+      GetIt.I<LockService>().resetAutoLockTimer();
 
       if (!mounted) return;
       safeSnack(context, 'Master password set successfully!');
@@ -153,7 +152,10 @@ class _MasterPasswordScreenState extends State<MasterPasswordScreen> {
         final canUse = await _biometricService.canUseBiometrics();
         if (!canUse) {
           if (!mounted) return;
-          safeSnack(context, 'Biometric authentication not supported on this device.');
+          safeSnack(
+            context,
+            'Biometric authentication not supported on this device.',
+          );
         } else {
           await _authService.enableBiometricUnlock(masterKey);
           if (!mounted) return;

@@ -56,7 +56,9 @@ android {
             )
         }
         getByName("debug") {
-            signingConfig = signingConfigs.getByName("release") // optional: sign debug too
+            // Preserve the existing signing identity until the installed build
+            // variant is confirmed; changing it can block an in-place upgrade.
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }

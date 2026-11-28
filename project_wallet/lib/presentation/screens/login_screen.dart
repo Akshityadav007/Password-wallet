@@ -35,7 +35,7 @@ class _LoginScreenState extends State<LoginScreen> {
   Future<void> _checkBiometricAvailability() async {
     try {
       final enabled = await _authService.isBiometricEnabled();
-      final supported = await _biometricService.canUseBiometrics();  
+      final supported = await _biometricService.canUseBiometrics();
       setState(() => _biometricAvailable = enabled && supported);
     } catch (e) {
       setState(() => _biometricAvailable = false);
@@ -79,7 +79,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
             final lockService = GetIt.I<LockService>();
             lockService.resetAutoLockTimer();
-            lockService.disableAutoPrompt(); 
+            lockService.disableAutoPrompt();
 
             _showSnack('Unlocked via biometrics!');
             if (!mounted) return;
@@ -120,6 +120,7 @@ class _LoginScreenState extends State<LoginScreen> {
 
         final session = GetIt.I<SessionService>();
         session.setMasterKey(key);
+        _lockService.resetAutoLockTimer();
 
         if (!mounted) return;
         Navigator.of(context).pushReplacementNamed('/home');

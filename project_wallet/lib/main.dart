@@ -12,6 +12,7 @@ Future<void> main() async {
   await injection.configureDependencies(sodium);
 
   final lockService = GetIt.I<LockService>();
+  await lockService.loadPreferences();
   lockService.enableAutoPrompt();
 
   runApp(const MyApp());

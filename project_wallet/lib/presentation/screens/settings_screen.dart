@@ -32,6 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   Duration? _selectedTimeout;
   bool _biometricEnabled = false;
+  bool _lockOnBackground = true;
 
   @override
   void initState() {
@@ -40,21 +41,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _loadPrefs() async {
+    await _lockService.loadPreferences();
     _selectedTimeout = _timeoutOptions.contains(_lockService.lockTimeout)
         ? _lockService.lockTimeout
         : _timeoutOptions.first;
 
     _biometricEnabled = await _lockService.isBiometricEnabled();
+    _lockOnBackground = _lockService.lockOnBackground;
     if (mounted) setState(() {});
   }
 
   Future<void> _saveSecurityPrefs() async {
-    await _lockService.updatePreferences(timeout: _selectedTimeout);
+    await _lockService.updatePreferences(
+      timeout: _selectedTimeout,
+      lockOnBackground: _lockOnBackground,
+    );
     if (!mounted) return;
     safeSnack(context, 'Security preferences updated');
   }
 
   Future<void> _exportBackup() async {
+    final releaseBackgroundLock = _lockService.suspendBackgroundLock();
     try {
       // Always ask for the master password — ensures portability
       final masterPassword = await _askForMasterPassword(
@@ -81,10 +88,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       if (!mounted) return;
       safeSnack(context, 'Backup failed: $e');
+    } finally {
+      releaseBackgroundLock();
     }
   }
 
   Future<void> _importBackup() async {
+    final releaseBackgroundLock = _lockService.suspendBackgroundLock();
     try {
       final result = await FilePicker.platform.pickFiles(
         type: FileType.custom,
@@ -101,25 +111,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
       if (!mounted) return;
 
-      // two-step password flow (old + new)
-      final passwords = await _askForTwoPasswords(context: context);
+      final backupPassword = await _askForMasterPassword(
+        context: context,
+        title: 'Backup Password',
+        note: 'Enter the master password used when this backup was created.',
+      );
 
-      if (passwords == null) {
+      if (backupPassword == null || backupPassword.isEmpty) {
         if (!mounted) return;
         safeSnack(context, 'Import cancelled.');
         return;
       }
 
-      final oldPassword = passwords['backupPassword']!;
-      final newPassword = passwords['devicePassword']!;
- 
       if (!mounted) return;
       safeSnack(context, 'Verifying and decrypting backup...');
 
       final importedCount = await _backupService.importEncryptedBackup(
         filePath: filePath,
-        oldMasterPassword: oldPassword,
-        newMasterPassword: newPassword,
+        oldMasterPassword: backupPassword,
       );
 
       if (!mounted) return;
@@ -128,35 +137,42 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (e) {
       if (!mounted) return;
       safeSnack(context, 'Import failed: $e');
+    } finally {
+      releaseBackgroundLock();
     }
   }
 
   Future<void> _onBiometricToggle(bool value) async {
-    if (value) {
-      final canUse = await _biometricService.canUseBiometrics();
-      if (!canUse) {
-        if (!mounted) return;
-        safeSnack(
-          context,
-          'Biometric authentication not supported on this device',
+    final releaseBackgroundLock = _lockService.suspendBackgroundLock();
+    try {
+      if (value) {
+        final canUse = await _biometricService.canUseBiometrics();
+        if (!canUse) {
+          if (!mounted) return;
+          safeSnack(
+            context,
+            'Biometric authentication not supported on this device',
+          );
+          return;
+        }
+
+        final ok = await _biometricService.authenticateWithBiometrics(
+          reason: 'Confirm biometric to enable unlock',
         );
-        return;
+        if (!ok) {
+          if (!mounted) return;
+          safeSnack(context, 'Biometric enrollment failed or cancelled');
+          return;
+        }
       }
 
-      final ok = await _biometricService.authenticateWithBiometrics(
-        reason: 'Confirm biometric to enable unlock',
-      );
-      if (!ok) {
-        if (!mounted) return;
-        safeSnack(context, 'Biometric enrollment failed or cancelled');
-        return;
-      }
+      await _lockService.setBiometricEnabled(value);
+      if (!mounted) return;
+      setState(() => _biometricEnabled = value);
+      safeSnack(context, value ? 'Biometric enabled' : 'Biometric disabled');
+    } finally {
+      releaseBackgroundLock();
     }
-
-    await _lockService.setBiometricEnabled(value);
-    if (!mounted) return;
-    setState(() => _biometricEnabled = value);
-    safeSnack(context, value ? 'Biometric enabled' : 'Biometric disabled');
   }
 
   Future<String?> _askForMasterPassword({
@@ -542,6 +558,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         }).toList(),
                         onChanged: (val) =>
                             setState(() => _selectedTimeout = val),
+                      ),
+                      const SizedBox(height: 10),
+                      SwitchListTile(
+                        title: Text(
+                          'Lock when app leaves foreground',
+                          style: TextStyle(color: colorScheme.onSurface),
+                        ),
+                        value: _lockOnBackground,
+                        activeThumbColor: colorScheme.primary,
+                        onChanged: (value) =>
+                            setState(() => _lockOnBackground = value),
                       ),
                       const SizedBox(height: 10),
                       SwitchListTile(

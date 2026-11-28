@@ -32,12 +32,7 @@ class PasswordRepositoryImpl implements PasswordRepository {
     await _db.open();
     final map = Map<String, dynamic>.from(entry.toMap());
     map.remove('id');
-    await _db.db.update(
-      table,
-      map,
-      where: 'id = ?',
-      whereArgs: [entry.id],
-    );
+    await _db.db.update(table, map, where: 'id = ?', whereArgs: [entry.id]);
   }
 
   @override
@@ -54,18 +49,15 @@ class PasswordRepositoryImpl implements PasswordRepository {
   // -------------------------------------------------
   @override
   Future<void> restoreFromJson(List<dynamic> jsonList) async {
-    await _db.open();
-    await _db.clearAll();
-
+    final staged = <PasswordEntry>[];
     for (final item in jsonList) {
+      if (item is! Map) throw const FormatException('Invalid backup entry.');
       final map = Map<String, dynamic>.from(item as Map);
 
       // Normalize key names and ensure valid ints
       if (map.containsKey('isFolder')) {
-        map['is_folder'] = (map['isFolder'] == true || map['isFolder'] == 1) ? 1 : 0;
+        map['is_folder'] = map['isFolder'];
         map.remove('isFolder');
-      } else if (map.containsKey('is_folder')) {
-        map['is_folder'] = (map['is_folder'] == true || map['is_folder'] == 1) ? 1 : 0;
       }
 
       if (map.containsKey('parentId')) {
@@ -73,11 +65,22 @@ class PasswordRepositoryImpl implements PasswordRepository {
         map.remove('parentId');
       }
 
-      map['is_folder'] = (map['is_folder'] ?? 0).toInt();
-      map['pinned'] = (map['pinned'] ?? 0).toInt();
-
-      await _db.insertRaw(map);
+      staged.add(PasswordEntry.fromMap(map));
     }
+    await replaceAll(staged);
+  }
+
+  /// Replaces the vault atomically after a backup has been fully validated.
+  /// Entry IDs are preserved so folder relationships remain intact.
+  @override
+  Future<void> replaceAll(List<PasswordEntry> entries) async {
+    await _db.open();
+    await _db.db.transaction((txn) async {
+      await txn.delete(table);
+      for (final entry in entries) {
+        await txn.insert(table, entry.toMap());
+      }
+    });
   }
 
   // -------------------------------------------------
@@ -109,7 +112,11 @@ class PasswordRepositoryImpl implements PasswordRepository {
   @override
   Future<int> deleteWithChildren(int folderId) async {
     await _db.open();
-    final children = await _db.db.query(table, where: 'parent_id = ?', whereArgs: [folderId]);
+    final children = await _db.db.query(
+      table,
+      where: 'parent_id = ?',
+      whereArgs: [folderId],
+    );
     int totalDeleted = 0;
 
     for (final child in children) {
@@ -120,7 +127,11 @@ class PasswordRepositoryImpl implements PasswordRepository {
           : await _db.db.delete(table, where: 'id = ?', whereArgs: [id]);
     }
 
-    totalDeleted += await _db.db.delete(table, where: 'id = ?', whereArgs: [folderId]);
+    totalDeleted += await _db.db.delete(
+      table,
+      where: 'id = ?',
+      whereArgs: [folderId],
+    );
     return totalDeleted;
   }
 }
