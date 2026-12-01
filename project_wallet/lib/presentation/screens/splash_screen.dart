@@ -11,8 +11,7 @@ class SplashScreen extends StatefulWidget {
   State<SplashScreen> createState() => _SplashScreenState();
 }
 
-class _SplashScreenState extends State<SplashScreen>
-    with SingleTickerProviderStateMixin {
+class _SplashScreenState extends State<SplashScreen> {
   final AuthService _authService = GetIt.I<AuthService>();
   double _opacity = 0.0;
 
@@ -29,53 +28,46 @@ class _SplashScreenState extends State<SplashScreen>
     setState(() => _opacity = 1.0);
   }
 
-Future<void> _initApp() async {
-  await Future.delayed(const Duration(milliseconds: 800));
+  Future<void> _initApp() async {
+    await Future.delayed(const Duration(milliseconds: 800));
 
-  final authService = _authService;
-  final biometricService = GetIt.I<BiometricService>();
-  final lockService = GetIt.I<LockService>();
+    final biometricService = GetIt.I<BiometricService>();
+    final lockService = GetIt.I<LockService>();
 
-  final hasPassword = await authService.hasMasterPassword();
-  if (!mounted) return;
-
-  if (!hasPassword) {
-    Navigator.of(context)
-        .pushNamedAndRemoveUntil('/master-password', (route) => false);
-    return;
-  }
-
-  // Ensure services are ready
-  final supported = await biometricService.canUseBiometrics();
-  final enabled = await authService.isBiometricEnabled();
-
-  if (enabled && supported) {
+    final hasPassword = await _authService.hasMasterPassword();
     if (!mounted) return;
-    final success = await lockService.tryBiometricUnlock(context);
 
-    if (success) {
-      if (!mounted) return;
+    if (!hasPassword) {
       Navigator.of(context)
-          .pushNamedAndRemoveUntil('/home', (route) => false);
+          .pushNamedAndRemoveUntil('/master-password', (route) => false);
       return;
-    } else {
-      if (!mounted) return;
-      Navigator.of(context).pushNamedAndRemoveUntil('/login', (r) => false);
     }
+
+    final supported = await biometricService.canUseBiometrics();
+    final enabled = await _authService.isBiometricEnabled();
+
+    if (enabled && supported) {
+      final success = await lockService.tryBiometricUnlock(context);
+      if (!mounted) return;
+
+      if (success) {
+        Navigator.of(context)
+            .pushNamedAndRemoveUntil('/home', (route) => false);
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    Navigator.of(context).pushNamedAndRemoveUntil('/login', (route) => false);
   }
-
-  // fallback
-  if (!mounted) return;
-  Navigator.of(context)
-      .pushNamedAndRemoveUntil('/login', (route) => false);
-}
-
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final colors = theme.colorScheme;
 
     return Scaffold(
+      backgroundColor: colors.surface,
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
@@ -85,19 +77,76 @@ Future<void> _initApp() async {
               opacity: _opacity,
               child: Column(
                 children: [
-                  Icon(Icons.lock_outline, size: 80, color: theme.primaryColor),
-                  const SizedBox(height: 20),
+                  Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(30),
+                      boxShadow: [
+                        BoxShadow(
+                          color: colors.primary.withValues(alpha: 0.16),
+                          blurRadius: 28,
+                          offset: const Offset(0, 12),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(30),
+                      child: Image.asset(
+                        'assets/icon/icon.png',
+                        width: 136,
+                        height: 136,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 32),
                   Text(
                     'Password Wallet',
-                    style: theme.textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.bold,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      color: colors.onSurfaceVariant,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Text.rich(
+                    TextSpan(
+                      style: theme.textTheme.headlineMedium?.copyWith(
+                        color: colors.onSurface,
+                        fontWeight: FontWeight.w800,
+                        height: 1.12,
+                        letterSpacing: -0.8,
+                      ),
+                      children: [
+                        const TextSpan(text: 'Your passwords.\n'),
+                        TextSpan(
+                          text: 'Your rules.',
+                          style: TextStyle(color: colors.primary),
+                        ),
+                      ],
+                    ),
+                    textAlign: TextAlign.center,
+                  ),
+                  const SizedBox(height: 14),
+                  SizedBox(
+                    width: 300,
+                    child: Text(
+                      'Private by design. Kept on your device.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: colors.onSurfaceVariant,
+                        height: 1.45,
+                      ),
                     ),
                   ),
                 ],
               ),
             ),
-            const SizedBox(height: 30),
-            const CircularProgressIndicator(),
+            const SizedBox(height: 34),
+            const SizedBox(
+              width: 20,
+              height: 20,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.2,
+              ),
+            ),
           ],
         ),
       ),

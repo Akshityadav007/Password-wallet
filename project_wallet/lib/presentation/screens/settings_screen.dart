@@ -664,22 +664,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
-          // Footer always fixed at bottom
-          Padding(
-            padding: const EdgeInsets.only(bottom: 12, top: 4),
-            child: Text(
-              'Developed by Akshit Yadav',
-              style: TextStyle(
-                fontSize: 13,
-                fontStyle: FontStyle.italic,
-                fontWeight: FontWeight.w500,
-                letterSpacing: 0.5,
-                color: theme.brightness == Brightness.dark
-                    ? colorScheme.onSurface.withValues(alpha: 0.6)
-                    : colorScheme.onSurface.withValues(alpha: 0.7),
-              ),
-            ),
-          ),
         ],
       ),
     );
